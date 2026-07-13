@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Aren's Pong</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { overflow-x: hidden; }
+    body {
+      background: #05070d;
+      color: #eaf6ff;
+      font-family: system-ui, -apple-system, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center;
+      padding: 16px 10px;
+      -webkit-user-select: none; user-select: none;
+    }
+    h1 { letter-spacing: 4px; font-size: 24px; margin-bottom: 4px; text-align:center; }
+    h1 span { color: #00e5ff; }
+    .hint { color: #6b7a90; font-size: 12.5px; margin-bottom: 12px; text-align: center; line-height: 1.55; max-width: 640px; }
+    .hint b { color: #9fe8ff; }
+
+    canvas {
+      background: #05070d;
+      border: 2px solid #14324a;
+      border-radius: 8px;
+      box-shadow: 0 0 40px rgba(0,229,255,0.15);
+      width: min(820px, 96vw);
+      height: auto;
+      touch-action: none;
+      display: block;
+    }
+
+    .controls { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; justify-content: center; }
+    .controls button {
+      background: #0e2233; color: #9fe8ff;
+      border: 1px solid #1f4a63; border-radius: 10px;
+      padding: 12px 18px; font-size: 15px; font-weight: 700;
+      min-height: 46px; cursor: pointer;
+    }
+    .controls button:active { background: #123047; }
+    .controls .go { background: #00e5ff; color: #04222b; border-color: #00e5ff; }
+    .keys { margin-top: 12px; font-size: 12px; color: #6b7a90; text-align:center; line-height:1.7; }
+    kbd { background:#12202f; border:1px solid #24405a; border-radius:5px; padding:1px 7px; color:#9fe8ff; font-family:inherit; }
+  </style>
+</head>
+<body>
+  <h1>AREN'S <span>PONG</span></h1>
+  <div class="hint">
+    <b>On a phone:</b> tap a button below, then each player drags a thumb on <b>their half</b> of the screen.<br>
+    <b>On a computer:</b> Left = <kbd>W</kbd>/<kbd>S</kbd>, Right = <kbd>↑</kbd>/<kbd>↓</kbd>. First to <b>7</b> wins.
+  </div>
+
+  <canvas id="game" width="820" height="500"></canvas>
+
+  <div class="controls">
+    <button class="go" onclick="setMode(1)">1 Player</button>
+    <button class="go" onclick="setMode(2)">2 Players</button>
+    <button onclick="togglePause()">⏸ Pause / Resume</button>
+  </div>
+
+  <script>
+    const cv = document.getElementById("game");
+    const ctx = cv.getContext("2d");
+    const W = cv.width, H = cv.height;
+
+    const PADDLE_W = 13, PADDLE_H = 92, PADDLE_SPEED = 6.5;
+    const left  = { x: 24,             y: H/2 - PADDLE_H/2, score: 0 };
+    const right = { x: W-24-PADDLE_W,  y: H/2 - PADDLE_H/2, score: 0 };
+    const ball  = { x: W/2, y: H/2, r: 9, vx: 0, vy: 0, speed: 6 };
+
+    let state = "menu";      // menu | play | paused | over
+    let players = 2;
+    let winnerText = "";
+
+    /* Touch targets: where each thumb is (null = not touching that side) */
+    const touchY = { left: null, right: null };
+
+    function clampPaddle(y) { return Math.max(0, Math.min(H - PADDLE_H, y)); }
+
+    /* ===== Keyboard (computer) ===== */
+    const keys = {};
+    document.addEventListener("keydown", function (e) {
+      keys[e.key.toLowerCase()] = true;
+      if (["arrowup","arrowdown"," "].includes(e.key.toLowerCase())) e.preventDefault();
+      if (e.key === "1") setMode(1);
+      if (e.key === "2") setMode(2);
+      if (e.key === " ") togglePause();
+    });
+    document.addEventListener("keyup", function (e) { keys[e.key.toLowerCase()] = false; });
+
+    /* ===== Touch (phone) — supports two thumbs at once ===== */
+    function readTouches(e) {
+      e.preventDefault();
+      touchY.left = null; touchY.right = null;
+      const rect = cv.getBoundingClientRect();
+      for (const t of e.touches) {
+        const x = (t.clientX - rect.left) * (W / rect.width);
+        const y = (t.clientY - rect.top)  * (H / rect.height);
+        if (x < W/2) touchY.left = y; else touchY.right = y;
+      }
+    }
+    cv.addEventListener("touchstart", function (e) {
+      unlockAudio();
+      if (state === "menu" || state === "over") { left.score = 0; right.score = 0; startGame(); }
+      else if (state === "paused") state = "play";
+      readTouches(e);
+    }, { passive: false });
+    cv.addEventListener("touchmove", readTouches, { passive: false });
+    cv.addEventListener("touchend", readTouches, { passive: false });
+    cv.addEventListener("touchcancel", readTouches, { passive: false });
+
+    /* ===== Buttons (work on phone AND computer) ===== */
+    function setMode(n) { unlockAudio(); players = n; left.score = 0; right.score = 0; startGame(); }
+    function togglePause() {
+      if (state === "play") state = "paused";
+      else if (state === "paused") state = "play";
+      else { left.score = 0; right.score = 0; startGame(); }
+    }
+    function startGame() { state = "play"; serve(Math.random() < 0.5 ? -1 : 1); }
+
+    function serve(dir) {
+      ball.x = W/2; ball.y = H/2; ball.speed = 6;
+      const angle = (Math.random() * 0.6 - 0.3);
+      ball.vx = dir * ball.speed * Math.cos(angle);
+      ball.vy = ball.speed * Math.sin(angle);
+    }
+
+    /* ===== Sound ===== */
+    let actx = null;
+    // Phones block audio until the user taps — call this inside a tap to unlock it.
+    function unlockAudio() {
+      try {
+        if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+        if (actx.state === "suspended") actx.resume();
+      } catch (e) {}
+    }
+    function beep(freq, dur) {
+      try {
+        if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = "square"; o.frequency.value = freq;
+        g.gain.setValueAtTime(0.06, actx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+        o.connect(g); g.connect(actx.destination);
+        o.start(); o.stop(actx.currentTime + dur);
+      } catch (e) {}
+    }
+
+    /* ===== Paddles ===== */
+    function movePaddles() {
+      // LEFT: touch wins if a thumb is down, else keyboard W/S
+      if (touchY.left != null) {
+        left.y = clampPaddle(touchY.left - PADDLE_H/2);
+      } else {
+        if (keys["w"]) left.y -= PADDLE_SPEED;
+        if (keys["s"]) left.y += PADDLE_SPEED;
+      }
+
+      // RIGHT: computer in 1P, else touch/keyboard
+      if (players === 1) {
+        const target = ball.y - PADDLE_H/2;
+        const diff = target - right.y;
+        right.y += Math.max(-PADDLE_SPEED*0.82, Math.min(PADDLE_SPEED*0.82, diff));
+      } else if (touchY.right != null) {
+        right.y = clampPaddle(touchY.right - PADDLE_H/2);
+      } else {
+        if (keys["arrowup"]) right.y -= PADDLE_SPEED;
+        if (keys["arrowdown"]) right.y += PADDLE_SPEED;
+      }
+
+      left.y  = clampPaddle(left.y);
+      right.y = clampPaddle(right.y);
+    }
+
+    /* ===== Ball ===== */
+    function moveBall() {
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+
+      if (ball.y - ball.r < 0)  { ball.y = ball.r;     ball.vy *= -1; beep(300, 0.05); }
+      if (ball.y + ball.r > H)  { ball.y = H - ball.r; ball.vy *= -1; beep(300, 0.05); }
+
+      if (ball.x - ball.r < left.x + PADDLE_W && ball.x - ball.r > left.x &&
+          ball.y > left.y && ball.y < left.y + PADDLE_H && ball.vx < 0) bounceOffPaddle(left);
+
+      if (ball.x + ball.r > right.x && ball.x + ball.r < right.x + PADDLE_W &&
+          ball.y > right.y && ball.y < right.y + PADDLE_H && ball.vx > 0) bounceOffPaddle(right);
+
+      if (ball.x < -20)    { right.score++; scored(1); }
+      if (ball.x > W + 20) { left.score++;  scored(-1); }
+    }
+
+    function bounceOffPaddle(p) {
+      const hit = (ball.y - (p.y + PADDLE_H/2)) / (PADDLE_H/2);
+      ball.speed = Math.min(ball.speed + 0.4, 13);
+      const dir = (p === left) ? 1 : -1;
+      const angle = hit * 0.9;
+      ball.vx = dir * ball.speed * Math.cos(angle);
+      ball.vy = ball.speed * Math.sin(angle);
+      beep(520, 0.05);
+    }
+
+    function scored(nextDir) {
+      beep(160, 0.18);
+      if (left.score >= 7 || right.score >= 7) {
+        state = "over";
+        winnerText = (left.score >= 7 ? "LEFT" : "RIGHT") + " PLAYER WINS!";
+      } else serve(nextDir);
+    }
+
+    /* ===== Draw ===== */
+    function draw() {
+      ctx.fillStyle = "#05070d"; ctx.fillRect(0, 0, W, H);
+
+      ctx.strokeStyle = "#183048"; ctx.lineWidth = 3;
+      ctx.setLineDash([12, 16]);
+      ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(W/2, H); ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "#1f4a63"; ctx.font = "bold 90px system-ui, Arial"; ctx.textAlign = "center";
+      ctx.fillText(left.score,  W/2 - 90, 100);
+      ctx.fillText(right.score, W/2 + 90, 100);
+
+      ctx.fillStyle = "#00e5ff"; roundRect(left.x, left.y, PADDLE_W, PADDLE_H);
+      ctx.fillStyle = "#ff4d6d"; roundRect(right.x, right.y, PADDLE_W, PADDLE_H);
+      ctx.fillStyle = "#eaf6ff";
+      ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2); ctx.fill();
+
+      ctx.fillStyle = "#eaf6ff"; ctx.textAlign = "center";
+      if (state === "menu") {
+        ctx.font = "bold 30px system-ui, Arial"; ctx.fillText("PONG", W/2, H/2 - 20);
+        ctx.font = "18px system-ui, Arial"; ctx.fillStyle = "#8aa0b6";
+        ctx.fillText("Tap a button (or press 1 / 2) to start", W/2, H/2 + 20);
+      }
+      if (state === "paused") {
+        ctx.font = "bold 34px system-ui, Arial"; ctx.fillText("PAUSED", W/2, H/2);
+        ctx.font = "16px system-ui, Arial"; ctx.fillStyle = "#8aa0b6";
+        ctx.fillText("Tap the screen or press Space to resume", W/2, H/2 + 30);
+      }
+      if (state === "over") {
+        ctx.font = "bold 40px system-ui, Arial"; ctx.fillText(winnerText, W/2, H/2 - 10);
+        ctx.font = "18px system-ui, Arial"; ctx.fillStyle = "#8aa0b6";
+        ctx.fillText("Tap the screen or press Space to play again", W/2, H/2 + 30);
+      }
+    }
+
+    function roundRect(x, y, w, h) {
+      const r = 6;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.fill();
+    }
+
+    function loop() {
+      if (state === "play") { movePaddles(); moveBall(); }
+      draw();
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
